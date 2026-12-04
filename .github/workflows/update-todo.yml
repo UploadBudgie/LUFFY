@@ -29,14 +29,12 @@ jobs:
           title_pos = text.index(title)
           assert text[title_pos + len(title):].startswith('\n\n')
 
-          # Only regenerate entries for Python files changed by main-to-dev.
           changed = subprocess.check_output(
               ['git', 'diff', '--name-only', 'origin/main...HEAD'],
               text=True,
           ).splitlines()
           changed_py = {p for p in changed if p.endswith('.py')}
 
-          # Scan every Python file, while preserving baseline entries in unchanged files.
           current_by_path = {}
           for path in Path('.').rglob('*.py'):
               if '.git' in path.parts:
@@ -48,14 +46,11 @@ jobs:
               entries = []
               for lineno, line in enumerate(lines, 1):
                   stripped = line.strip()
-                  if not stripped.startswith('#'):
+                  if not stripped.startswith('#') or not re.match(r'#\s*TODO\b', stripped):
                       continue
-                  match = re.match(
-                      r'#\s*TODO\s*(?:\([^)]*\))?\s*:?\s*(.*)$',
-                      stripped,
-                  )
-                  if match and match.group(1).strip():
-                      entries.append((lineno, match.group(1).strip()))
+                  todo = re.sub(r'^#\s*TODO\b\s*:?\s*', '', stripped).strip()
+                  if todo:
+                      entries.append((lineno, todo))
               current_by_path[path.as_posix()] = entries
 
           entry_re = re.compile(
@@ -97,5 +92,5 @@ jobs:
             echo 'README is already up to date'
             exit 0
           fi
-          git commit -m 'docs: update TODO list after dev implementations'
+          git commit -m 'docs: restore TODO owner prefixes'
           git push origin HEAD:dev
