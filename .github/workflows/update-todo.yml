@@ -1,0 +1,101 @@
+name: Update README TODO list
+on:
+  push:
+    branches: [dev]
+    paths: ['.github/workflows/update-todo.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  update-todo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update TODO section
+        run: |
+          git fetch origin main:refs/remotes/origin/main
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          import subprocess
+
+          readme_path = Path('README.md')
+          text = readme_path.read_text(encoding='utf-8')
+          title = '### 📝 Complete TODO List'
+          title_pos = text.index(title)
+          assert text[title_pos + len(title):].startswith('\n\n')
+
+          # Only regenerate entries for Python files changed by main-to-dev.
+          changed = subprocess.check_output(
+              ['git', 'diff', '--name-only', 'origin/main...HEAD'],
+              text=True,
+          ).splitlines()
+          changed_py = {p for p in changed if p.endswith('.py')}
+
+          # Scan every Python file, while preserving baseline entries in unchanged files.
+          current_by_path = {}
+          for path in Path('.').rglob('*.py'):
+              if '.git' in path.parts:
+                  continue
+              try:
+                  lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+              except OSError:
+                  continue
+              entries = []
+              for lineno, line in enumerate(lines, 1):
+                  stripped = line.strip()
+                  if not stripped.startswith('#'):
+                      continue
+                  match = re.match(
+                      r'#\s*TODO\s*(?:\([^)]*\))?\s*:?\s*(.*)$',
+                      stripped,
+                  )
+                  if match and match.group(1).strip():
+                      entries.append((lineno, match.group(1).strip()))
+              current_by_path[path.as_posix()] = entries
+
+          entry_re = re.compile(
+              r'^- \[ \] \*\*(.*?):(\d+)\*\* - (.*)$'
+          )
+          start = title_pos + len(title) + 2
+          end = text.index('\n\n## 🤝 Contributing', start)
+          baseline = []
+          for line in text[start:end].splitlines():
+              match = entry_re.match(line)
+              if match:
+                  baseline.append((match.group(1), int(match.group(2)), match.group(3)))
+
+          kept = [entry for entry in baseline if entry[0] not in changed_py]
+          regenerated = []
+          for path in sorted(changed_py):
+              for lineno, todo in current_by_path.get(path, []):
+                  regenerated.append((path, lineno, todo))
+
+          entries = kept + regenerated
+          entries.sort(key=lambda item: (item[0], item[1]))
+          rendered = [
+              f'- [ ] **{path}:{lineno}** - {todo}'
+              for path, lineno, todo in entries
+          ]
+          updated = text[:start] + '\n'.join(rendered) + text[end:]
+          if updated != text:
+              with readme_path.open('w', encoding='utf-8', newline='') as handle:
+                  handle.write(updated)
+          print(f'Scanned {len(current_by_path)} Python files; changed: {sorted(changed_py)}')
+          print(f'Baseline entries: {len(baseline)}; updated entries: {len(entries)}')
+          PY
+      - name: Commit and push README
+        run: |
+          git config user.name 'GitHub Actions'
+          git config user.email 'github-actions@users.noreply.github.com'
+          git add README.md
+          if git diff --cached --quiet; then
+            echo 'README is already up to date'
+            exit 0
+          fi
+          git commit -m 'docs: update TODO list after dev implementations'
+          git push origin HEAD:dev
